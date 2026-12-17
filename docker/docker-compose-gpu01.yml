@@ -1,0 +1,87 @@
+services:
+  ramdisk:
+    image: busybox:latest
+    container_name: ramdisk
+    restart: unless-stopped
+    privileged: true
+    pid: host
+    volumes:
+      - /ai/models-ram:/ai/models-ram
+      - /ai/strata/v0.2.32/data/Strata-data/models/qwen4-35b-a3b:/src:ro
+      - /ai/docker/ramdisk.sh:/ramdisk.sh:ro
+    command: >
+      sh -c "nsenter -t 1 -m -- sh /ai/docker/ramdisk.sh && while true; do sleep 30; done"
+    healthcheck:
+      test: ["CMD", "nsenter", "-t", "1", "-m", "--", "test", "-f", "/ai/models-ram/.ramdisk-done"]
+      interval: 10s
+      timeout: 5s
+      retries: 300
+
+  strata:
+    image: strata:sm61-0.2.32
+    container_name: strata
+    restart: unless-stopped
+    depends_on:
+      ramdisk:
+        condition: service_healthy
+    ports:
+      - "8086:8081"
+    volumes:
+      - /ai/strata/v0.2.32/data:/data
+      - /ai/strata/v0.2.32/components:/opt/strata/components
+      - /ai/models-ram/qwen4-35b-a3b:/data/Strata-data/models/qwen4-35b-a3b
+      - /ai/docker/nova/server.py:/opt/strata/terminal/serve/server.py:ro
+      - /ai/docker/nova/entrypoint.sh:/opt/strata/entrypoint.sh:ro
+    environment:
+      FAMILY: qwen4-35b-a3b
+      MODEL: GSQ-RCO-IQ3_XXS
+      CONTEXT: "131072"
+      API_KEY: ""
+      PORT: "8081"
+      GPUS: "0,1"
+      STRATA_SET: "tail-role-token=846 expert-cache=auto kv-resident=131072 layer-split=20 peer-device=-1"
+      DRAFTING: "auto"
+      STRATA_UPDATE_CHECK: "0"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['0', '1']
+              capabilities: [gpu]
+
+  llama:
+    image: llama.cpp:src-master
+    container_name: llama
+    profiles: ["llama"]
+    ports:
+      - "8086:8081"
+    volumes:
+      - /ai/models/gguf:/ai/models/gguf:ro
+    environment:
+      LLAMA_ARG_MODEL: /ai/models/gguf/unsloth-qwen4-35b-ud-q4_k_m/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
+      LLAMA_ARG_HOST: "0.0.0.0"
+      LLAMA_ARG_PORT: "8081"
+      LLAMA_ARG_CTX_SIZE: "32768"
+      LLAMA_ARG_N_GPU_LAYERS: "999"
+      LLAMA_ARG_API_KEY: ""
+      LLAMA_ARG_TEMP: "1.0"
+      LLAMA_ARG_TOP_P: "0.95"
+      LLAMA_ARG_TOP_K: "20"
+      LLAMA_ARG_MIN_P: "0.0"
+      LLAMA_ARG_FLASH_ATTN: "off"
+      LLAMA_ARG_JINJA: "true"
+      LLAMA_ARG_REASONING_FORMAT: "deepseek"
+      LLAMA_ARG_REASONING_BUDGET: "256"
+      LLAMA_ARG_CHAT_TEMPLATE_KWARGS: '{"enable_thinking":true,"preserve_thinking":true}'
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['0', '1']
+              capabilities: [gpu]
