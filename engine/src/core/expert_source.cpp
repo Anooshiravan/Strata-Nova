@@ -5714,8 +5714,11 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             }
             std::fputc(10, route_dump);
         }
+        // STRATA_SKIP_MISSING_EXPERTS (opt-in): the GPU keeps only what it loaded at startup; a missed expert is
+        // nullified (neither copied over PCIe nor computed on CPU). Unset = upstream behavior.
+        static const bool pin_gpu = [] { const char* v = std::getenv("STRATA_SKIP_MISSING_EXPERTS"); return v && std::atoi(v) != 0; }();
         // STRATA_PCIE_BALANCE (opt-in, #1548): the count comes from the measured CPU and GPU costs instead of the share
-        const bool pcie_ok = (d.pcie_num > 0 || d.pcie_model.on) && d.src->pcie_layer(d.layers);
+        const bool pcie_ok = !pin_gpu && (d.pcie_num > 0 || d.pcie_model.on) && d.src->pcie_layer(d.layers);
         int m = pcie_ok ? d.pcie_model.pick(nmiss, (nmiss * d.pcie_num) >> 8) : 0;
         // STRATA_PCIE_MIN1 (opt-in): the share rounds to 0 for 1-2 misses per layer, so the PCIe lane idles on the typical
         // decode step; with >= 2 misses give it at least one (the last in routing order).  It only flies if its blob is
@@ -5766,6 +5769,12 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                     // left to the helper: kind -1 until RemoteExperts::begin() claims the row (see above)
                 } else if (d.fs != nullptr && d.fs->take(d.layers, e, ptr)) {
                     kd = 0;                        // Foresight: a landed swap-space slot holds it - a GPU group like a hit
+                } else if (pin_gpu) {
+                    kd = -2;                       // STRATA_SKIP_MISSING_EXPERTS: nullified, neither copied nor computed
+                    static long long skip_count = 0;
+                    ++skip_count;
+                    std::fprintf(stderr, "STRATA_SKIP_MISSING_EXPERTS: skipped layer=%lld expert=%lld n_tok=%lld nd=%lld nmiss=%lld pin_gpu=%d total_skipped=%lld\n",
+                                 (long long) d.layers, (long long) e, (long long) n_tok, (long long) nd, (long long) nmiss, (int) pin_gpu, skip_count);
                 } else {
                     if (d.fs != nullptr) d.fs->note_miss(d.src, d.layers, e);
                     if ((fetch_on ? pick[q] : miss_rank >= nmiss - m) && fetches < P.staging_cap && fetches < 64) {
