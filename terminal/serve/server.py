@@ -126,6 +126,33 @@ from serve.server_parts.base import (  # noqa: F401  (moved unchanged, file spli
     rttime_limit_note,
     write_temporary,
 )
+
+# PLAN-NO-RETHINK.md: thinking sometimes stalls on filler that opens a new round of re-thinking
+# ("Wait,", "Actually," …). STRATA_NO_RETHINK holds the phrases to watch for, `|`-separated
+# (e.g. "Wait,|Actually|Hmm,"): set = on with those phrases, for any model; unset or empty = off,
+# the upstream behavior. A phrase counts only at the start of a sentence, after real thinking,
+# and only as a whole word.
+RETHINK_MARKERS = tuple(p for p in (os.environ.get("STRATA_NO_RETHINK") or "").split("|") if p)
+SERVE_PATCH = "no-rethink v1"                                # bump on every edit to this patch; printed at start so the log says which file loaded
+print(f"[strata] serve patch: {SERVE_PATCH}", flush=True)
+
+
+def rethink_started(text):
+    """True when the thinking so far (`text`) opens a sentence with one of RETHINK_MARKERS,
+    after real thinking: case-sensitive, at the start of a sentence, never at position 0.
+    `Actually` counts with or without its comma (the word, not a word that starts with it);
+    the others must keep the comma."""
+    for marker in RETHINK_MARKERS:
+        i = text.find(marker)
+        while i >= 0:
+            j = i + len(marker)
+            before = text[:i].rstrip()
+            if (j == len(text) or not text[j].isalpha()) and before and before[-1] in ".!?\n":
+                return True
+            i = text.find(marker, i + 1)
+    return False
+
+
 # Strix Halo Q4 opt-in (STRATA_HALO_Q4=1): enable BCO joint multi-slot prefill when STRATA_COALESCE_PREFILL is unset.
 if COALESCE_PREFILL == 0 and not os.environ.get("STRATA_COALESCE_PREFILL") and os.environ.get("STRATA_HALO_Q4") not in (None, "", "0", "false", "off", "no"):
     from strata_control import qwen4_family as _q4f   # the card check of the engine's guard (a Strix Halo 8060S): nothing on any other machine
@@ -6602,7 +6629,7 @@ class Service:
         answered, close_retried = False, False          # #1053: content or a call came out; the thinking was closed
         nf_retried = False                              # #879: the request was sent again after non-finite logits
         timings, before = None, None                    # this request's timings; the engine's `last` before it
-        recovery_count, reasoning_text, repeat_coverage = 0, "", 0.0
+        recovery_count, reasoning_text, repeat_coverage, norethink = 0, "", 0.0, False
         looped, next_loop_check = False, LOOP_CHECK_EVERY       # #728: reasoning that repeats whole passages
         raw_ids = []                                    # every generated id (STRATA_DEBUG: dump raw model text)
         admission_rejected = False                      # #3040: the engine's batch slots refused it before it read anything
@@ -6803,11 +6830,17 @@ class Service:
                                 self._note(n, evs, st, rate)
                                 last_print = self._progress(last_print, st=st)
                                 for ev in evs:
-                                    if self.reasoning_loop_recovery and ev.kind == "reasoning":
+                                    if ev.kind == "reasoning" and (self.reasoning_loop_recovery or RETHINK_MARKERS):
                                         reasoning_text += ev.text or ""
+                                    if RETHINK_MARKERS and ev.kind == "reasoning" and rethink_started(reasoning_text):
+                                        norethink = True      # PLAN-NO-RETHINK.md: the thinking opened a re-thinking round
+                                        break
                                     if ev.kind in ("content", "tool_start", "tool_call"):
                                         answered = True
                                     yield "event", ev
+                                if norethink:
+                                    wrap = True               # the same path the thinking budget uses: close it, let it answer
+                                    break
                                 if evs:
                                     last_out = time.perf_counter()
                                 elif time.perf_counter() - last_out >= KEEPALIVE_S:
@@ -7041,7 +7074,9 @@ class Service:
                                     opener = INKLING_ANSWER_OPENER
                             else:
                                 budget = st["thinking_budget"] = None
-                            text = (getattr(parser, "wrap_up", None) or REASONING_WRAP_UP.replace(THINK_END, self.think_end)) + opener + (force or "")
+                            text = ((REASONING_CLOSE.replace(THINK_END, self.think_end) if norethink
+                                     else (getattr(parser, "wrap_up", None) or REASONING_WRAP_UP.replace(THINK_END, self.think_end)))
+                                    + opener + (force or ""))
                         else:
                             text = "\n" * (2 - (len(tail) - len(tail.rstrip("\n")))) + force
                         force = None
@@ -7052,9 +7087,12 @@ class Service:
                         if max_new - n - len(extra) < 1:
                             break                       # no room left to answer: "length", as without a budget
                         if wrap:
-                            print(f"[strata] thinking budget reached ({reached} tokens): wrapping up the thinking"
-                                  + (" (a thinking turn the model opened again: the answer is opened too)" if opener else ""),
-                                  flush=True)
+                            if norethink:
+                                print(f"[strata] re-thinking filler at {reached} tokens: closing the thinking and answering", flush=True)
+                            else:
+                                print(f"[strata] thinking budget reached ({reached} tokens): wrapping up the thinking"
+                                      + (" (a thinking turn the model opened again: the answer is opened too)" if opener else ""),
+                                      flush=True)
                         for t in extra:
                             n += 1
                             raw_ids.append(t)
@@ -9740,6 +9778,7 @@ def main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> in
 
     Its console output goes through a bounded queue (serve/nonblocking_out.py, #4479 / #2481): a console that stops taking output must not hold a
     request's turn, a cancel or an admission.  STRATA_BLOCKING_CONSOLE=1 turns it off (testers)."""
+    print("[strata] STRATA-NOVA build marker: custom server.py in use", flush=True)
     quiet_crash_env()                                  # every child inherits it: no gdb on a user's machine (strata_control/childenv.py)
     limit_own_arenas()                                 # a server started by hand: glibc arenas capped as the managed one is (childenv.arena_env)
     arm_faulthandler()                                 # #5787: a native death names its Python line in this server's own output
