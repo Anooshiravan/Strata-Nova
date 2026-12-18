@@ -21,7 +21,7 @@ thinking (reasoning) text is produced.
   - `Or`
   - `Alternatively`
   flag it.
-- Confirmed against the live Qwen4 endpoint (`qwen4-35b-a3b-...` on GPU01).
+- Confirmed against a live Qwen4 endpoint (`qwen4-35b-a3b-...`).
   Dropped `Let me`/`Let's` and `Alternatively`: risk they legitimately open the
   thinking. Keep only the four above.
 - Guard: only cut when real thinking already came before the marker (not at
