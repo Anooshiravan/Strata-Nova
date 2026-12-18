@@ -139,8 +139,8 @@ from serve.server_parts.base import (  # noqa: F401  (moved unchanged, file spli
 # the upstream behavior. A phrase counts only at the start of a sentence, after real thinking,
 # and only as a whole word.
 RETHINK_MARKERS = tuple(p for p in (os.environ.get("STRATA_NO_RETHINK") or "").split("|") if p)
-SERVE_PATCH = "no-rethink v1"                                # bump on every edit to this patch; printed at start so the log says which file loaded
-print(f"[strata] serve patch: {SERVE_PATCH}", flush=True)
+SERVE_PATCH = "no-rethink v4"                                # bump on every edit to this patch; printed at start so the log says which file loaded
+print(f"[strata] server.py patch: {SERVE_PATCH}", flush=True)
 
 
 def rethink_started(text):
@@ -8212,15 +8212,9 @@ class Service:
                                 for ev in evs:
                                     if ev.kind == "reasoning" and (self.reasoning_loop_recovery or RETHINK_MARKERS):
                                         reasoning_text += ev.text or ""
-                                    if RETHINK_MARKERS and ev.kind == "reasoning" and rethink_started(reasoning_text):
-                                        norethink = True      # PLAN-NO-RETHINK.md: the thinking opened a re-thinking round
-                                        break
                                     if ev.kind in ("content", "tool_start", "tool_call"):
                                         answered = True
                                     yield "event", ev
-                                if norethink:
-                                    wrap = True               # the same path the thinking budget uses: close it, let it answer
-                                    break
                                 if evs:
                                     last_out = time.perf_counter()
                                 elif time.perf_counter() - last_out >= KEEPALIVE_S:
@@ -8269,6 +8263,11 @@ class Service:
                                             loop_wrap = True
                                             wrap = True
                                             break
+                                if (RETHINK_MARKERS and (parser.state == "reasoning" or getattr(parser, "reasoning_now", False))
+                                        and parser.clean and not detok.pending() and rethink_started(reasoning_text)):
+                                    norethink = True          # PLAN-NO-RETHINK.md: the thinking opened a re-thinking round
+                                    wrap = True
+                                    break
                                 if force:
                                     # Muse's parser may rescue a bogus partial call from its reasoning channel; only a
                                     # complete tool_call means the model really wrote its own call and the force is done.
@@ -8539,10 +8538,8 @@ class Service:
                                     opener = INKLING_ANSWER_OPENER
                             else:
                                 budget = st["thinking_budget"] = None
-                            text = ((REASONING_CLOSE.replace(THINK_END, self.think_end) if norethink
-                                    else ((getattr(parser, "wrap_up_for_force", None) if force else None)
-                                          or self.wrap_up_text(parser)))
-                                    + opener + (force or ""))
+                            text = ((getattr(parser, "wrap_up_for_force", None) if force else None)
+                                    or self.wrap_up_text(parser)) + opener + (force or "")
                         else:
                             # a forced call while Muse is inside an open channel (to=self, to=user, to=commentary) closes that channel first
                             closing = (getattr(parser, "wrap_up_for_force", "")
