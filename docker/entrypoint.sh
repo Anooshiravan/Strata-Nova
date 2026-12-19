@@ -338,6 +338,7 @@ if [ -z "$key" ]; then
 fi
 phase serving
 tail -n +1 -F /data/state/strata/runtime/launch-docker.server.log &
+tail -n +1 -F /data/state/strata/launch/docker.engine.log &
 say "Serving on port $PORT. Watch it: docker exec -it <container> strata monitor    Stop: docker stop <container>"
 
 # ---- stay up; leave (so a restart policy can act) if the server is gone
