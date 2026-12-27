@@ -7055,6 +7055,8 @@ class Service:
         thinking) is rendered as a default one up to the answer - the same prompt start, so the conversation cache
         keeps it - and its effort follows in a short system turn right before the answer (thinking off: the template's
         empty thinking block).  The engine (--tail-role-token) checkpoints in front of that turn."""
+        if "inception" in kwargs:                    # INCEPTION: steering text is appended as tokens in prepare, never rendered
+            kwargs = {k: v for k, v in kwargs.items() if k != "inception"}
         if self.hy4:                                   # Hy4's template reads reasoning_effort no_think | high | max (serve/hy4_dialect.py)
             return self.template.render(messages, tools=tools, **hy4_dialect.template_kwargs(kwargs))
         if getattr(self, "ling32", False):            # Ling's template thinks when `enable_thinking` is missing: it is always passed (serve/ling32_dialect.py)
@@ -7331,6 +7333,9 @@ class Service:
                 source = getattr(self.template, "source", None)
                 if isinstance(source, str) and "<think>" not in source and "[THINK]" not in source:
                     thinking = False
+        inception = kwargs.get("inception")          # INCEPTION: seed the reasoning region; the prompt is cached without it, so the append is not re-encoded
+        if inception and thinking:                   # thinking off: no reasoning region to seed
+            ids = ids + self.tok.encode(inception, parse_special=True)
         if force and (not thinking or self.inkling):   # Inkling: the call opens the reply (no thinking pass to wait for)
             ids = ids + self.tok.encode(force, parse_special=True)
         self.embeddings.path = None

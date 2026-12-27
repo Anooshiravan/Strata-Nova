@@ -1069,6 +1069,8 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
             kwargs = {"enable_thinking": True}
         elif k in ("reasoning_effort", "thinking_mode") and "enable_thinking" not in kwargs:
             kwargs.update(effort_kwargs(v))
+        elif k == "inception" and isinstance(v, str) and v:     # INCEPTION: steering text seeded at the start of the reasoning region; a non-string is dropped
+            kwargs["inception"] = v
     if (req.get("chat_template_kwargs") or {}).get("enable_thinking") is False:
         kwargs = dict(_OFF_KWARGS)
     if _FAMILY == "qwen4":
